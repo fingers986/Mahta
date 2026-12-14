@@ -105,23 +105,25 @@ The app then appears in the TV's launcher bar as **Mahta**.
   any of these buttons. If you do lock yourself out, i.e remap the OK/Select button, SSH in and
   edit/delete the keybinds file (/home/root/.config/lginputhook/keybinds.json).
 
+## Press and Hold
+Pick a button from **Remote** or **Buttons & Codes**, then use its **Press**
+or **Hold** tab. Both tabs can launch an app, send a different key, disable the
+gesture, or run a command. **Hold → Not assigned** leaves the normal press
+immediate. Otherwise release early for Press, or hold for 550 ms to run Hold
+once; the release never runs Press afterward. A deferred stock or replacement
+key is sent as one tap, not a held or repeating key. Mappings saved previously as
+**Hold command** appear under **Hold → Run command**, with no re-entry needed.
+Hold mappings are stored independently of Press so Lumen can refresh gear and
+Home presses without removing the matching Holds.
+
 ## Command shortcuts (fork test build)
 
-From **Remote** or **Button List**, pick a button, choose **Run command**, enter a
-shell command and save. This uses the LG Input Hook mapping format
-`{"action":"exec","command":"..."}`, so an existing command can be reviewed in
-the same editor. In **Remote → Command shortcuts**, explicitly enable command
-shortcuts once you have reviewed any existing bindings. They are off by
-default. Turning this setting off leaves the saved mappings in place and passes
-those buttons through to the TV.
+Choose **Run command** in the tab for that gesture to edit its one command.
+Mahta reads the LG Input Hook mapping format `{"action":"exec","command":"..."}`.
+Under **Remote → Command shortcuts**, explicitly enable command shortcuts once
+you have reviewed the saved commands. They are off by default. Pausing commands
+keeps their saved text and does not disable non-command mappings.
 
-- Example for a spare button: `printf 'Mahta OK\n' > /tmp/mahta-command-check`.
-- With **Hold command** blank, **Press command** runs immediately as before.
-  With both set, an early release runs **Press** once; holding for 550 ms runs
-  **Hold** once and release won't also run **Press**. Neither runs on repeats,
-  save, startup, or a config reload. Commands run in their own shell, with root permissions.
-  Only add commands you intend to run on the TV. There is no network endpoint
-  or automatic import. The command text is not written to the hook log.
 - Up to 1,023 bytes per command. Quoted strings, JSON escaping, shell
   pipelines, and multiline commands are supported.
 - A root-owned regular keybind file not writable by other users is required.

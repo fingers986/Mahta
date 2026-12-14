@@ -14,9 +14,13 @@
 #define ACTION_EXEC 4
 
 typedef struct {
-    int keycode, action, replace_code;
+    int action, replace_code;
     union { char app_id[MAX_APP_ID]; char command[MAX_COMMAND]; };
-    char hold_command[MAX_COMMAND]; /* optional, only for ACTION_EXEC */
+} key_action_t;
+
+typedef struct {
+    int keycode;
+    key_action_t press, hold;
 } keybind_t;
 
 typedef struct { const char *p, *e; } span_t;
@@ -218,7 +222,7 @@ static int has_command(const char *s)
     return 0;
 }
 
-static int read_binding(span_t value, keybind_t *b)
+static int read_action(span_t value, key_action_t *b, key_action_t *legacy_hold)
 {
     char prop[32], action[32] = "", id[MAX_APP_ID] = "", command[MAX_COMMAND] = "";
     char hold_command[MAX_COMMAND] = "";
@@ -234,7 +238,7 @@ static int read_binding(span_t value, keybind_t *b)
         } else if (!strcmp(prop, "command")) {
             if (string_read(&field, command, sizeof(command)) != 1) command[0] = '\0';
         } else if (!strcmp(prop, "hold_command")) {
-            if (string_read(&field, hold_command, sizeof(hold_command)) != 1)
+            if (legacy_hold && string_read(&field, hold_command, sizeof(hold_command)) != 1)
                 hold_command[0] = '\0';
         } else if (!strcmp(prop, "keycode")) b->replace_code = read_code(field);
     }
@@ -247,16 +251,25 @@ static int read_binding(span_t value, keybind_t *b)
     } else if (!strcmp(action, "exec") && has_command(command)) {
         b->action = ACTION_EXEC;
         memcpy(b->command, command, strlen(command) + 1);
-        if (has_command(hold_command))
-            memcpy(b->hold_command, hold_command, strlen(hold_command) + 1);
+        if (legacy_hold && has_command(hold_command)) {
+            legacy_hold->action = ACTION_EXEC;
+            memcpy(legacy_hold->command, hold_command, strlen(hold_command) + 1);
+        }
     } else return 0;
     return 1;
+}
+
+static int keybind_at(const keybind_t *keys, int n, int code)
+{
+    int at = 0;
+    while (at < n && keys[at].keycode != code) ++at;
+    return at;
 }
 
 static int read_bindings(const char *buf, size_t len, keybind_t *keys,
                          int *pointer, int *scroll, int *commands)
 {
-    span_t root = { buf, buf + len }, value;
+    span_t root = { buf, buf + len }, value, holds = {0};
     int n = 0, r;
     char name[32];
     *pointer = *scroll = *commands = 0;
@@ -265,12 +278,12 @@ static int read_bindings(const char *buf, size_t len, keybind_t *keys,
         if (!strcmp(name, "disable_pointer")) *pointer = flag(value);
         else if (!strcmp(name, "disable_scroll")) *scroll = flag(value);
         else if (!strcmp(name, "enable_commands")) *commands = flag(value);
+        else if (!strcmp(name, "hold_bindings")) holds = value;
         else {
             keybind_t entry = { .keycode = read_code((span_t){ name, name + strlen(name) }) };
             if (entry.keycode < 0) continue;
-            int at = 0;
-            while (at < n && keys[at].keycode != entry.keycode) ++at;
-            if (read_binding(value, &entry)) {
+            int at = keybind_at(keys, n, entry.keycode);
+            if (read_action(value, &entry.press, &entry.hold)) {
                 if (at < MAX_KEYBINDS) {
                     keys[at] = entry;
                     if (at == n) ++n;
@@ -282,12 +295,33 @@ static int read_bindings(const char *buf, size_t len, keybind_t *keys,
         }
     }
     ws(&root);
-    return r < 0 || root.p != root.e ? -1 : n;
+    if (r < 0 || root.p != root.e) return -1;
+    // Parse Hold separately so a writer replacing only the short mapping
+    // (such as Lumen) does not erase Hold or depend on property ordering.
+    if (holds.p && take(&holds, '{')) {
+        while ((r = object_next(&holds, name, sizeof(name), &value)) > 0) {
+            int code = read_code((span_t){name, name + strlen(name)});
+            if (code < 0) continue;
+            int at = keybind_at(keys, n, code);
+            key_action_t hold = {0};
+            if (!read_action(value, &hold, NULL)) {
+                if (at < n) keys[at].hold = (key_action_t){0};
+                continue;
+            }
+            if (at >= MAX_KEYBINDS) continue;
+            if (at == n) keys[n++] = (keybind_t){ .keycode = code };
+            keys[at].hold = hold;
+        }
+        if (r < 0) return -1;
+    }
+    return n;
 }
 
-/* Release/repeat are swallowed for an armed shortcut but never start a command. */
-static int command_event(int enabled, int key_value)
+/* Root commands retain the same opt-in/file trust gate for both gestures.
+ * A disabled Press command behaves like an unassigned (stock) Press. */
+static int action_enabled(const key_action_t *action, int commands)
 {
-    return !enabled ? -1 : key_value == 1;
+    return action->action != ACTION_PASS && (action->action != ACTION_EXEC || commands);
 }
+
 #endif

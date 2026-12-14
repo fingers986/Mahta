@@ -3,8 +3,28 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <stdint.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+/* input_event layout on the TV's 32-bit ARM input process. */
+typedef struct {
+    uint32_t time_sec;
+    uint32_t time_usec;
+    uint16_t type;
+    uint16_t code;
+    int32_t value;
+} input_event_t;
+
+#define EV_SYN 0x00
+#define EV_KEY 0x01
+
+static void command_key_tap_events(input_event_t frames[4], uint16_t code) {
+    frames[0] = (input_event_t){ .type = EV_KEY, .code = code, .value = 1 };
+    frames[1] = (input_event_t){ .type = EV_SYN };
+    frames[2] = (input_event_t){ .type = EV_KEY, .code = code, .value = 0 };
+    frames[3] = (input_event_t){ .type = EV_SYN };
+}
 
 enum command_hold_choice { COMMAND_CANCEL, COMMAND_TAP, COMMAND_HOLD };
 #define COMMAND_HOLD_MS 550

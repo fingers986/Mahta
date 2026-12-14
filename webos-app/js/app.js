@@ -334,6 +334,10 @@ function saveConfig() {
         .filter(function (k) { return /^\d+$/.test(k); })
         .sort(function (a, b) { return a - b; })
         .forEach(function (k) { out[k] = state.config[k]; });
+    // Holds are independent of Press. Lumen can refresh its Press mapping
+    // without replacing the Hold that belongs to the same button.
+    var holds = holdBindings();
+    if (Object.keys(holds).length) out.hold_bindings = holds;
     // Preserve top-level runtime flags (pointer/scroll suppression).
     if (state.config.disable_pointer) out.disable_pointer = true;
     if (state.config.disable_scroll) out.disable_scroll = true;
@@ -361,6 +365,28 @@ function bindingFor(code) {
     return state.config[String(code)] || null;
 }
 
+function holdBindings() {
+    var holds = state.config.hold_bindings;
+    return holds && typeof holds === 'object' && !Array.isArray(holds) ? holds : {};
+}
+
+function holdBindingFor(code) {
+    var holds = holdBindings();
+    var k = String(code);
+    if (Object.prototype.hasOwnProperty.call(holds, k)) return holds[k] || null;
+    var press = bindingFor(code);
+    // Show the existing command in the Hold tab on first open, without
+    // needing a resave or a one-time config rewrite.
+    return press && press.action === 'exec' && typeof press.hold_command === 'string' && press.hold_command.trim()
+        ? { action: 'exec', command: press.hold_command } : null;
+}
+
+function describeKey(code) {
+    var press = bindingFor(code);
+    var hold = holdBindingFor(code);
+    return hold ? 'Press: ' + describeBinding(press) + ' · Hold: ' + describeBinding(hold) : describeBinding(press);
+}
+
 function describeBinding(b) {
     if (!b) return 'Default';
     if (b.action === 'disable') return 'Disabled';
@@ -368,7 +394,7 @@ function describeBinding(b) {
     if (b.action === 'launch') return 'Launches ' + (appTitle(b.id) || b.id);
     if (b.action === 'exec') {
         if (!commandsAllowed()) return 'Command saved (paused)';
-        return b.hold_command ? 'Runs commands on press and hold' : 'Runs a command';
+        return 'Runs a command';
     }
     return b.action;
 }
@@ -676,7 +702,7 @@ function renderRemoteView(c) {
             g.appendChild(t);
         }
         // mapping indicator dot
-        var b = bindingFor(item.code);
+        var b = bindingFor(item.code) || holdBindingFor(item.code);
         if (b) {
             var dotX = item.shape === 'pill' ? cx + item.w / 2 - 6 : cx + (item.r || 20) * 0.78;
             var dotY = item.shape === 'pill' ? cy - item.h / 2 + 6 : cy - (item.r || 20) * 0.78;
@@ -713,11 +739,11 @@ function showRemoteDetail(code) {
     var d = $('#remote-detail');
     if (!d) return;
     var k = keyByCode(code);
-    var b = bindingFor(code);
+    var b = bindingFor(code) || holdBindingFor(code);
     d.innerHTML = '';
     d.appendChild(el('h3', { text: k ? k.name : 'Code ' + code }));
     d.appendChild(el('p', { 'class': 'mono', text: (k ? k.key + ' — ' : '') + 'code ' + code }));
-    d.appendChild(el('p', { 'class': 'binding-desc ' + bindingClass(b), text: describeBinding(b) }));
+    d.appendChild(el('p', { 'class': 'binding-desc ' + bindingClass(b), text: describeKey(code) }));
     if (k && k.critical) d.appendChild(el('p', { 'class': 'hint', text: '⚠ Needed to navigate the TV; remap with care.' }));
 }
 
@@ -734,7 +760,7 @@ function renderButtonsView(c) {
 
     // known keys plus any extra codes already present in the config
     var codes = KEYMAP.map(function (k) { return k.code; });
-    Object.keys(state.config).forEach(function (k) {
+    Object.keys(state.config).concat(Object.keys(holdBindings())).forEach(function (k) {
         if (/^\d+$/.test(k) && codes.indexOf(parseInt(k, 10)) === -1) codes.push(parseInt(k, 10));
     });
 
@@ -742,12 +768,12 @@ function renderButtonsView(c) {
     codes.forEach(function (code) {
         if (isProtected(code) && !state.showProtected) { hidden++; return; }
         var k = keyByCode(code);
-        var b = bindingFor(code);
+        var b = bindingFor(code) || holdBindingFor(code);
         var row = el('div', { 'class': 'list-row focusable', tabindex: '-1', 'data-code': code }, [
             el('span', { 'class': 'cell name', text: k ? k.name : 'Unknown button' }),
             el('span', { 'class': 'cell mono code', text: String(code) }),
             el('span', { 'class': 'cell mono key', text: k ? k.key : '—' }),
-            el('span', { 'class': 'cell mapping ' + bindingClass(b), text: describeBinding(b) })
+            el('span', { 'class': 'cell mapping ' + bindingClass(b), text: describeKey(code) })
         ]);
         row.addEventListener('click', function () { openMappingEditor(code); });
         list.appendChild(row);
@@ -860,65 +886,73 @@ function renderAppsView(c) {
 
 function openMappingEditor(code) {
     var k = keyByCode(code);
-    var current = bindingFor(code);
     var name = k ? k.name : 'Unknown button';
+    var overlay;
+    var tabs = el('div', { 'class': 'binding-tabs', role: 'tablist', 'aria-label': 'Button gestures' });
+    var panel = el('div', { role: 'tabpanel', id: 'binding-choices' });
+    var pressTab = btn('Press', function () { show('press', true); }, 'binding-tab');
+    var holdTab = btn('Hold', function () { show('hold', true); }, 'binding-tab');
+    [pressTab, holdTab].forEach(function (tab, index) {
+        tab.setAttribute('role', 'tab');
+        tab.setAttribute('id', index === 0 ? 'binding-press-tab' : 'binding-hold-tab');
+        tab.setAttribute('aria-controls', 'binding-choices');
+        tab.addEventListener('keydown', function (e) {
+            if (e.keyCode !== 37 && e.keyCode !== 39) return;
+            e.preventDefault();
+            e.stopPropagation();
+            show(e.keyCode === 37 ? 'press' : 'hold', true);
+        });
+        tabs.appendChild(tab);
+    });
 
-    function choose(makeBinding) {
-        if (k && k.critical) {
-            confirmCritical(name, function () { apply(makeBinding); });
-        } else {
-            apply(makeBinding);
+    function show(phase, moveToTab) {
+        var held = phase === 'hold';
+        var label = held ? 'Hold' : 'Press';
+        var current = held ? holdBindingFor(code) : bindingFor(code);
+        pressTab.setAttribute('aria-selected', held ? 'false' : 'true');
+        holdTab.setAttribute('aria-selected', held ? 'true' : 'false');
+        panel.setAttribute('aria-labelledby', held ? 'binding-hold-tab' : 'binding-press-tab');
+        panel.textContent = '';
+
+        function choose(binding) {
+            var apply = function () { applyBinding(code, binding, phase); };
+            if (k && k.critical) confirmCritical(name, apply);
+            else apply();
         }
+
+        panel.appendChild(el('p', { 'class': 'binding-desc ' + bindingClass(current),
+            text: 'Current: ' + (!current && held ? 'Not assigned' : describeBinding(current)) }));
+        panel.appendChild(el('div', { 'class': 'option-list' }, [
+            optionRow(held ? 'Not assigned' : 'Default', held ? 'No separate hold action' : 'Stock TV behavior on press', !current, function () {
+                closeModal(overlay); choose(null);
+            }),
+            optionRow('Disable', 'Do nothing on ' + phase, current && current.action === 'disable', function () {
+                closeModal(overlay); choose({ action: 'disable' });
+            }),
+            optionRow('Send a different key', 'Send another key on ' + phase, current && current.action === 'replace', function () {
+                closeModal(overlay);
+                openKeyPicker(name, function (replCode) { choose({ action: 'replace', keycode: replCode }); }, label);
+            }),
+            optionRow('Launch an app', 'Open an app on ' + phase, current && current.action === 'launch', function () {
+                closeModal(overlay);
+                openAppPicker(name, function (appId) { choose({ action: 'launch', id: appId }); }, label);
+            }),
+            optionRow('Run command', 'Set the ' + phase + ' command', current && current.action === 'exec', function () {
+                closeModal(overlay);
+                openCommandEditor(name, phase, current && current.action === 'exec' ? current : null, choose);
+            })
+        ]));
+        if (held) panel.appendChild(el('p', { 'class': 'hint', text: 'Leave unassigned to keep Press immediate. When assigned, Hold runs once after 0.55 seconds.' }));
+        if (moveToTab) setFocus(held ? holdTab : pressTab);
     }
 
-    function apply(makeBinding) {
-        var b = makeBinding();
-        if (b === undefined) return; // sub-picker will call applyBinding itself
-        applyBinding(code, b);
-    }
-
+    show('press', false);
     var rows = [
         el('p', { 'class': 'mono', text: (k ? k.key + ' — ' : '') + 'code ' + code }),
-        el('p', { 'class': 'binding-desc ' + bindingClass(current), text: 'Current: ' + describeBinding(current) })
+        tabs, panel
     ];
-
-    var overlay;
-    var options = el('div', { 'class': 'option-list' }, [
-        optionRow('Default', 'Stock TV behavior', !current, function () {
-            closeModal(overlay); choose(function () { return null; });
-        }),
-        optionRow('Disable', 'Button does nothing', current && current.action === 'disable', function () {
-            closeModal(overlay); choose(function () { return { action: 'disable' }; });
-        }),
-        optionRow('Send a different key', 'Replace with another button\'s key code', current && current.action === 'replace', function () {
-            closeModal(overlay);
-            openKeyPicker(name, function (replCode) {
-                if (k && k.critical) confirmCritical(name, function () { applyBinding(code, { action: 'replace', keycode: replCode }); });
-                else applyBinding(code, { action: 'replace', keycode: replCode });
-            });
-        }),
-        optionRow('Launch an app', 'Open an app when pressed', current && current.action === 'launch', function () {
-            closeModal(overlay);
-            openAppPicker(name, function (appId) {
-                if (k && k.critical) confirmCritical(name, function () { applyBinding(code, { action: 'launch', id: appId }); });
-                else applyBinding(code, { action: 'launch', id: appId });
-            });
-        }),
-        optionRow('Run command', 'Set a press command and an optional hold command', current && current.action === 'exec', function () {
-            closeModal(overlay);
-            openCommandEditor(name, current && current.action === 'exec' ? current : null, function (binding) {
-                var apply = function () { applyBinding(code, binding); };
-                if (k && k.critical) confirmCritical(name, apply);
-                else apply();
-            });
-        })
-    ]);
-    rows.push(options);
-    if (k && k.critical) {
-        rows.push(el('p', { 'class': 'hint', text: '⚠ This button is needed to navigate the TV. Remapping it can lock you out of menus (including this app).' }));
-    }
+    if (k && k.critical) rows.push(el('p', { 'class': 'hint', text: '⚠ This button is needed to navigate the TV. Remapping it can lock you out of menus (including this app).' }));
     rows.push(el('div', { 'class': 'modal-actions' }, [btn('Cancel', function () { closeModal(overlay); })]));
-
     overlay = openModal(name, rows);
 }
 
@@ -945,7 +979,7 @@ function confirmCritical(name, onConfirm) {
     setFocus(cancel);
 }
 
-function openKeyPicker(forName, onPick) {
+function openKeyPicker(forName, onPick, phase) {
     var overlay;
     var list = el('div', { 'class': 'option-list' });
     KEYMAP.filter(function (k) { return !k.virtual; }).forEach(function (k) {
@@ -955,20 +989,21 @@ function openKeyPicker(forName, onPick) {
         });
         list.appendChild(row);
     });
-    overlay = openModal('Send which key when "' + forName + '" is pressed?', [
+    overlay = openModal('Send which key for ' + phase + ' on "' + forName + '"?', [
         list,
         el('div', { 'class': 'modal-actions' }, [btn('Cancel', function () { closeModal(overlay); })])
     ]);
 }
 
-function openAppPicker(forName, onPick) {
-    var overlay = openModal('Launch which app from "' + forName + '"?', [
+function openAppPicker(forName, onPick, phase) {
+    var heading = 'Launch which app for ' + phase + ' on "' + forName + '"?';
+    var overlay = openModal(heading, [
         el('p', { text: 'Loading apps…' })
     ]);
     loadApps().then(function () {
         var box = overlay.querySelector('.modal');
         box.innerHTML = '';
-        box.appendChild(el('h2', { text: 'Launch which app from "' + forName + '"?' }));
+        box.appendChild(el('h2', { text: heading }));
         var list = el('div', { 'class': 'option-list' });
         state.apps.forEach(function (a) {
             list.appendChild(optionRow(a.title, a.id, false, function () {
@@ -1029,59 +1064,59 @@ function commandError(command) {
     return '';
 }
 
-function openCommandEditor(forName, current, onSave) {
+function openCommandEditor(forName, phase, current, onSave) {
     var overlay;
-    function editor(label, value) {
-        var field = el('textarea', {
-            'class': 'command-editor focusable', 'data-command-editor': 'true', 'aria-label': label,
-            rows: '2', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off'
-        });
-        field.value = typeof value === 'string' ? value : '';
-        return field;
-    }
-    var field = editor('Press command', current && current.command);
-    var hold = editor('Hold command', current && current.hold_command);
+    var label = phase === 'hold' ? 'Hold command' : 'Press command';
+    var field = el('textarea', {
+        'class': 'command-editor focusable', 'data-command-editor': 'true', 'aria-label': label,
+        rows: '3', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off'
+    });
+    field.value = current && typeof current.command === 'string' ? current.command : '';
     var error = el('p', { 'class': 'error-text', role: 'alert' });
-    overlay = openModal('Run command from "' + forName + '"', [
-        el('div', { 'class': 'settings-title', text: 'Press command' }),
-        field,
-        el('div', { 'class': 'settings-title', text: 'Hold command (optional)' }),
-        hold, error,
-        el('p', { 'class': 'hint', text: 'With a hold command, release early to run Press, or hold for 0.55 seconds to run Hold once. Leave Hold blank for an immediate press. Saving does not run either command.' }),
+    overlay = openModal(label + ' for "' + forName + '"', [
+        el('div', { 'class': 'settings-title', text: label }), field, error,
         el('p', { 'class': 'hint', text: commandsAllowed() ?
-            'Command shortcuts are enabled and run with root permissions.' : 'Saved commands stay paused until enabled in Remote → Command shortcuts.' }),
+            'Command shortcuts are enabled and run with root permissions. Saving does not run the command.' :
+            'Saved commands stay paused until enabled in Remote → Command shortcuts.' }),
         el('div', { 'class': 'modal-actions' }, [
             btn('Cancel', function () { closeModal(overlay); }),
             btn('Save command', function () {
                 var message = commandError(field.value);
-                var invalid = field;
-                if (!message && hold.value.trim()) {
-                    message = commandError(hold.value);
-                    invalid = hold;
-                }
-                if (message) {
-                    error.textContent = message;
-                    setFocus(invalid);
-                    return;
-                }
-                var binding = { action: 'exec', command: field.value };
-                if (hold.value.trim()) binding.hold_command = hold.value;
+                if (message) { error.textContent = message; setFocus(field); return; }
                 closeModal(overlay);
-                onSave(binding);
+                onSave({ action: 'exec', command: field.value });
             }, 'primary')
         ])
     ]);
 }
 
-function applyBinding(code, binding) {
+function applyBinding(code, binding, phase) {
     var k = String(code);
     var old = state.config[k];
-    if (binding === null) delete state.config[k];
-    else state.config[k] = binding;
+    var oldHolds = state.config.hold_bindings;
+    var press = phase === 'hold' ? bindingFor(code) : binding;
+    var hold = phase === 'hold' ? binding : holdBindingFor(code);
+    var holds = Object.assign({}, holdBindings());
+    if (hold) holds[k] = hold;
+    else delete holds[k];
+
+    if (!press) delete state.config[k];
+    else {
+        var next = Object.assign({}, press);
+        delete next.hold_command;
+        // Keep a legacy mirror where 1.0.2 supported the pair, so rolling
+        // back that hook still runs existing command combinations.
+        if (next.action === 'exec' && hold && hold.action === 'exec') next.hold_command = hold.command;
+        state.config[k] = next;
+    }
+    if (Object.keys(holds).length) state.config.hold_bindings = holds;
+    else delete state.config.hold_bindings;
     saveConfig().then(function (ok) {
         if (!ok) {
             if (old === undefined) delete state.config[k];
             else state.config[k] = old;
+            if (oldHolds === undefined) delete state.config.hold_bindings;
+            else state.config.hold_bindings = oldHolds;
         }
         renderView();
     });

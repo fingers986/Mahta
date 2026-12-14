@@ -12,6 +12,7 @@
  *   "1037": {"action": "disable"},
  *   "1038": {"action": "launch", "id": "youtube.leanback.v4"},
  *   "1042": {"action": "replace", "keycode": 102},
+ *   "hold_bindings": {"1042": {"action": "disable"}},
  *   "reload": "1"
  * }
  * Actions: disable, replace, launch, exec (requires enable_commands and a trusted file).
@@ -92,15 +93,6 @@ static int config_stat(int fd, struct statx *result) {
 /* ------------------------------------------------------------------ */
 /* input_event (16 bytes on 32-bit ARM)                                 */
 /* ------------------------------------------------------------------ */
-typedef struct {
-    uint32_t time_sec;
-    uint32_t time_usec;
-    uint16_t type;
-    uint16_t code;
-    int32_t  value;
-} input_event_t;
-
-#define EV_KEY 0x01
 #define EV_REL 0x02
 
 /* EV_REL sub-codes: pointer motion vs. scroll wheel are separable */
@@ -253,37 +245,51 @@ static void run_command(const char *command) {
 typedef struct { int used, input_fd, keycode, socket; } command_gesture_t;
 static command_gesture_t g_gestures[MAX_COMMAND_GESTURES];
 
-static void clear_command_gestures(void) {
+static void cancel_gestures(int await_release) {
     for (int i = 0; i < MAX_COMMAND_GESTURES; ++i) {
-        if (g_gestures[i].used) close(g_gestures[i].socket);
-        g_gestures[i].used = 0;
+        if (!g_gestures[i].used) continue;
+        if (g_gestures[i].socket >= 0) close(g_gestures[i].socket);
+        g_gestures[i].socket = -1;
+        if (!await_release) g_gestures[i].used = 0;
     }
 }
 
-static int start_command_gesture(const keybind_t *binding) {
+/* A deferred replacement sends one complete tap, not a synthetic held key.
+ * Keep the frames together on the actual device that produced the press. */
+static void send_key_tap(int fd, uint16_t code) {
+    input_event_t tap[4];
+    command_key_tap_events(tap, code);
+    (void)raw_write(fd, tap, sizeof(tap));
+}
+
+static int start_gesture(int input_fd, const keybind_t *binding, int commands) {
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) < 0)
         return -1;
     int launcher = raw_fork();
     if (launcher == 0) {
         close(pair[0]);
-        /* Do not keep another gesture's writer alive after its parent cancels. */
-        clear_command_gestures();
+        // Do not retain another gesture's writer in a timer worker.
+        cancel_gestures(0);
         int runner = raw_fork();
         if (runner != 0) raw_exit(runner < 0 ? 1 : 0);
         for (int i = 0; i < g_uinput_fd_count; ++i) {
-            if (g_uinput_fds[i] > 2 && g_uinput_fds[i] != pair[1])
-                close(g_uinput_fds[i]);
+            int fd = g_uinput_fds[i];
+            if (fd > 2 && fd != input_fd && fd != pair[1]) close(fd);
         }
-        enum command_hold_choice choice = command_hold_wait(pair[1], COMMAND_HOLD_MS);
+        enum command_hold_choice result = command_hold_wait(pair[1], COMMAND_HOLD_MS);
         close(pair[1]);
-        if (choice == COMMAND_TAP) {
-            log_int("[hook] COMMAND TAP for key=", binding->keycode);
-            run_command(binding->command);
-        } else if (choice == COMMAND_HOLD) {
-            log_int("[hook] COMMAND HOLD for key=", binding->keycode);
-            run_command(binding->hold_command);
-        }
+        if (result != COMMAND_CANCEL) {
+            int held = result == COMMAND_HOLD;
+            const key_action_t *action = held ? &binding->hold : &binding->press;
+            int kind = action_enabled(action, commands) ? action->action : ACTION_PASS;
+            log_int(held ? "[hook] HOLD key=" : "[hook] TAP key=", binding->keycode);
+            if (!held && kind == ACTION_PASS) send_key_tap(input_fd, (uint16_t)binding->keycode);
+            if (kind == ACTION_REPLACE) send_key_tap(input_fd, (uint16_t)action->replace_code);
+            if (input_fd > 2) close(input_fd);
+            if (kind == ACTION_LAUNCH) launch_app(action->app_id);
+            if (kind == ACTION_EXEC) run_command(action->command);
+        } else if (input_fd > 2) close(input_fd);
         raw_exit(0);
     }
     close(pair[1]);
@@ -294,30 +300,34 @@ static int start_command_gesture(const keybind_t *binding) {
     return pair[0];
 }
 
-static void command_gesture_event(int fd, const keybind_t *binding, int value) {
-    if (value != 0 && value != 1) return; /* repeats never arm or complete actions */
-    command_gesture_t *empty = NULL;
+static int finish_gesture(int fd, int code, int value) {
     for (int i = 0; i < MAX_COMMAND_GESTURES; ++i) {
-        command_gesture_t *gesture = &g_gestures[i];
-        if (!gesture->used) {
-            if (!empty) empty = gesture;
-            continue;
-        }
-        if (gesture->input_fd != fd || gesture->keycode != binding->keycode) continue;
+        command_gesture_t *g = &g_gestures[i];
+        if (!g->used || g->input_fd != fd || g->keycode != code) continue;
         if (value == 0) {
-            command_hold_release(gesture->socket);
-            close(gesture->socket);
-            gesture->used = 0;
+            if (g->socket >= 0) {
+                command_hold_release(g->socket);
+                close(g->socket);
+            }
+            g->used = 0;
         }
-        return;
+        return 1; // repeats and a second press never start another timer
     }
-    if (value == 1 && empty) {
-        int endpoint = start_command_gesture(binding);
-        if (endpoint >= 0)
-            *empty = (command_gesture_t){ 1, fd, binding->keycode, endpoint };
-        else
-            log_int("[hook] command gesture unavailable for key=", binding->keycode);
+    return 0;
+}
+
+static int arm_gesture(int fd, const keybind_t *binding) {
+    for (int i = 0; i < MAX_COMMAND_GESTURES; ++i) {
+        if (g_gestures[i].used) continue;
+        int endpoint = start_gesture(fd, binding, g_commands_enabled);
+        if (endpoint >= 0) {
+            g_gestures[i] = (command_gesture_t){1, fd, binding->keycode, endpoint};
+            return 1;
+        }
+        break;
     }
+    log_int("[hook] no hold timer for key; using Press: ", binding->keycode);
+    return 0;
 }
 
 static int same_file(const struct statx *a, const struct statx *b) {
@@ -329,7 +339,9 @@ static int same_file(const struct statx *a, const struct statx *b) {
 }
 
 static void clear_config(void) {
-    clear_command_gestures();
+    // A canceled press was swallowed, so its physical release must not
+    // reach the TV even if the new configuration no longer binds that key.
+    cancel_gestures(1);
     g_keybind_count = g_disable_pointer = g_disable_scroll = g_commands_enabled = 0;
 }
 
@@ -463,41 +475,34 @@ ssize_t write(int fd, const void *buf, size_t count) {
         else if (ev->value == 0) log_int("[hook] KEY RELEASE code=", (int)ev->code);
         else log_int("[hook] KEY OTHER code=", (int)ev->code);
 
+        if (finish_gesture(fd, (int)ev->code, ev->value))
+            return (ssize_t)count;
         keybind_t *kb = find_keybind((int)ev->code);
-
         if (kb) {
-            if (kb->action == ACTION_DISABLE) {
-                log_int("[hook] DISABLED key=", (int)ev->code);
+            if (ev->value == 1 && action_enabled(&kb->hold, g_commands_enabled) && arm_gesture(fd, kb))
                 return (ssize_t)count;
-            }
-            if (kb->action == ACTION_REPLACE) {
+            const key_action_t *press = &kb->press;
+            if (!action_enabled(press, g_commands_enabled))
+                return raw_write(fd, buf, count);
+            switch (press->action) {
+            case ACTION_DISABLE:
+                return (ssize_t)count;
+            case ACTION_REPLACE: {
                 input_event_t mod = *ev;
-                mod.code = (uint16_t)kb->replace_code;
-                log_int("[hook] REPLACED key=", (int)mod.code);
-                return raw_write(fd, &mod, count);
+                mod.code = (uint16_t)press->replace_code;
+                if (count == sizeof(mod)) return raw_write(fd, &mod, count);
+                ssize_t first = raw_write(fd, &mod, sizeof(mod));
+                if (first != sizeof(mod)) return first;
+                ssize_t rest = raw_write(fd, (const char *)buf + sizeof(mod), count - sizeof(mod));
+                return rest < 0 ? first : first + rest;
             }
-            if (kb->action == ACTION_LAUNCH) {
-                log_int("[hook] LAUNCH for key=", (int)ev->code);
-                // Only launch on key press and not release
-                if (ev->value == 1) launch_app(kb->app_id);
-                return (ssize_t)count; /* swallow original keypress */
-            }
-            if (kb->action == ACTION_EXEC) {
-                if (g_commands_enabled && kb->hold_command[0]) {
-                    command_gesture_event(fd, kb, ev->value);
-                    return (ssize_t)count;
-                }
-                int event = command_event(g_commands_enabled, ev->value);
-                if (event < 0) return raw_write(fd, buf, count);
-                if (event > 0) {
-                    log_int("[hook] COMMAND for key=", (int)ev->code);
-                    run_command(kb->command);
-                }
+            case ACTION_LAUNCH:
+                if (ev->value == 1) launch_app(press->app_id);
+                return (ssize_t)count;
+            case ACTION_EXEC:
+                if (ev->value == 1) run_command(press->command);
                 return (ssize_t)count;
             }
-
-            log_int("[hook] UNKNOWN key=", (int)ev->code);
-            return (ssize_t)count; /* swallow original keypress */
         }
     }
 
