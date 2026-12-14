@@ -58,9 +58,9 @@ button { font: inherit; }
     border: 3px solid transparent;
 }
 
-.nav-item.active { background: #2a2f38; color: #fff; }
+.nav-item.active, .binding-tab[aria-selected="true"] { background: #2a2f38; color: #fff; }
 
-.nav-item:focus {
+.nav-item:focus, .btn.binding-tab:focus {
     border-color: #d4145a;
     background: #323845;
     color: #fff;
@@ -339,7 +339,7 @@ h3 { font-size: 26px; margin: 24px 0 12px; color: #c8ccd2; }
 
 .binding-tabs > .binding-tab { flex: 1; margin-right: 12px; }
 .binding-tabs > .binding-tab:last-child { margin-right: 0; }
-.binding-tab[aria-selected="true"] { background: #39354a; box-shadow: inset 0 -4px #ff5c9b; }
+.binding-tab { background: #1b1f26; color: #c8ccd2; }
 
 .option-list { margin-top: 20px; }
 
