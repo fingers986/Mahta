@@ -23,6 +23,13 @@ int main(void) {
     assert(keys[2].action == ACTION_LAUNCH && !strcmp(keys[2].app_id, "org.example.app"));
     assert(keys[3].action == ACTION_REPLACE && keys[3].replace_code == 5);
     assert(keys[4].action == ACTION_DISABLE);
+    assert(keys[0].hold_command[0] == 0);
+    assert(load("{\"139\":{\"action\":\"exec\",\"command\":\"echo press\",\"hold_command\":\"echo hold\"}}") == 1);
+    assert(!strcmp(keys[0].hold_command, "echo hold"));
+    assert(load("{\"139\":{\"action\":\"exec\",\"command\":\"echo press\",\"hold_command\":\"bad\\u0000tail\"}}") == 1);
+    assert(keys[0].hold_command[0] == 0);
+    assert(load("{\"139\":{\"action\":\"launch\",\"id\":\"org.example.app\",\"hold_command\":\"echo hold\"}}") == 1);
+    assert(keys[0].hold_command[0] == 0);
 
     assert(load("{\"139\":{\"action\":\"exec\",\"command\":\"printf ok\",},"
                 " # comment\n \"disable_pointer\":false,}") == 1);

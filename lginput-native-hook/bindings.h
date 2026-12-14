@@ -16,6 +16,7 @@
 typedef struct {
     int keycode, action, replace_code;
     union { char app_id[MAX_APP_ID]; char command[MAX_COMMAND]; };
+    char hold_command[MAX_COMMAND]; /* optional, only for ACTION_EXEC */
 } keybind_t;
 
 typedef struct { const char *p, *e; } span_t;
@@ -220,6 +221,7 @@ static int has_command(const char *s)
 static int read_binding(span_t value, keybind_t *b)
 {
     char prop[32], action[32] = "", id[MAX_APP_ID] = "", command[MAX_COMMAND] = "";
+    char hold_command[MAX_COMMAND] = "";
     span_t field;
     int r;
     if (!take(&value, '{')) return 0;
@@ -231,6 +233,9 @@ static int read_binding(span_t value, keybind_t *b)
             if (string_read(&field, id, sizeof(id)) != 1) id[0] = '\0';
         } else if (!strcmp(prop, "command")) {
             if (string_read(&field, command, sizeof(command)) != 1) command[0] = '\0';
+        } else if (!strcmp(prop, "hold_command")) {
+            if (string_read(&field, hold_command, sizeof(hold_command)) != 1)
+                hold_command[0] = '\0';
         } else if (!strcmp(prop, "keycode")) b->replace_code = read_code(field);
     }
     if (r < 0) return 0;
@@ -242,6 +247,8 @@ static int read_binding(span_t value, keybind_t *b)
     } else if (!strcmp(action, "exec") && has_command(command)) {
         b->action = ACTION_EXEC;
         memcpy(b->command, command, strlen(command) + 1);
+        if (has_command(hold_command))
+            memcpy(b->hold_command, hold_command, strlen(hold_command) + 1);
     } else return 0;
     return 1;
 }

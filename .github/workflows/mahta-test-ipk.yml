@@ -1,7 +1,7 @@
 name: Mahta test IPK
 on:
   push:
-    branches: ['feature/run-command']
+    branches: ['feature/command-hold']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,6 +21,8 @@ jobs:
           set -euo pipefail
           gcc -std=c11 -O2 -Wall -Wextra -Werror tests/bindings-test.c -o "$RUNNER_TEMP/bindings-test"
           "$RUNNER_TEMP/bindings-test"
+          gcc -std=c11 -O2 -Wall -Wextra -Werror tests/command-hold-test.c -o "$RUNNER_TEMP/command-hold-test"
+          "$RUNNER_TEMP/command-hold-test"
           node tests/ui-command-test.cjs
           node --check webos-app/js/luna.js
       - name: Install the ARM compiler and webOS packager
@@ -40,21 +42,22 @@ jobs:
         run: |
           set -euo pipefail
           cd test-ipk
-          ipk=org.kevinlworthington.lginputhook_1.0.1_all.ipk
+          ipk=org.kevinlworthington.lginputhook_1.0.2_all.ipk
           extract=$(mktemp -d)
           ar p "$ipk" data.tar.gz | tar -xz -C "$extract"
           app="$extract/usr/palm/applications/org.kevinlworthington.lginputhook"
-          node -e 'const a=require(process.argv[1]); if(a.id!=="org.kevinlworthington.lginputhook"||a.version!=="1.0.1") process.exit(1)' "$app/appinfo.json"
+          node -e 'const a=require(process.argv[1]); if(a.id!=="org.kevinlworthington.lginputhook"||a.version!=="1.0.2") process.exit(1)' "$app/appinfo.json"
           sed '1,/^PAYLOAD_START$/d' "$app/assets/install.sh" | base64 -d > "$extract/lginput-hook.so"
           cmp "$extract/lginput-hook.so" ../lginput-native-hook/lginput-hook.so
           readelf -h "$extract/lginput-hook.so" | grep -E 'Machine: +ARM$'
-          strings "$extract/lginput-hook.so" | grep -Fx 'enable_commands' > /dev/null
+          strings "$extract/lginput-hook.so" | grep -Fx 'hold_command' > /dev/null
+          ! readelf --version-info "$extract/lginput-hook.so" | grep -o 'GLIBC_[0-9.]*' | sort -u | grep -vx GLIBC_2.4
           grep -F "optionRow('Run command'" "$app/js/app.js" > /dev/null
           sha256sum "$ipk" > SHA256SUMS.txt
           git rev-parse HEAD > SOURCE_COMMIT.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: mahta-1.0.1-run-command-test
+          name: mahta-1.0.2-press-and-hold-test
           path: test-ipk/
           if-no-files-found: error
           retention-days: 14

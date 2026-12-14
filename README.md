@@ -116,8 +116,10 @@ default. Turning this setting off leaves the saved mappings in place and passes
 those buttons through to the TV.
 
 - Example for a spare button: `printf 'Mahta OK\n' > /tmp/mahta-command-check`.
-- The command runs once on key press, not on repeats, release, save, app
-  startup, or a config reload. It runs in its own shell, with root permissions.
+- With **Hold command** blank, **Press command** runs immediately as before.
+  With both set, an early release runs **Press** once; holding for 550 ms runs
+  **Hold** once and release won't also run **Press**. Neither runs on repeats,
+  save, startup, or a config reload. Commands run in their own shell, with root permissions.
   Only add commands you intend to run on the TV. There is no network endpoint
   or automatic import. The command text is not written to the hook log.
 - Up to 1,023 bytes per command. Quoted strings, JSON escaping, shell

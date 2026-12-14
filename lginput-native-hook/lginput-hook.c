@@ -29,6 +29,7 @@
 #include <sys/wait.h>
 #include <linux/stat.h>
 #include "bindings.h"
+#include "command-hold.h"
 
 /* ------------------------------------------------------------------ */
 /* Raw ARM syscalls — zero glibc version dependencies                   */
@@ -208,6 +209,21 @@ static void launch_app(const char *app_id) {
     /* parent returns immediately — child runs in background */
 }
 
+static int reap_launcher(int launcher) {
+    int status;
+    for (;;) {
+        register int r0 __asm__("r0") = launcher;
+        register int *r1 __asm__("r1") = &status;
+        register int r2 __asm__("r2") = 0;
+        register int r3 __asm__("r3") = 0;
+        register int r7 __asm__("r7") = __NR_wait4;
+        register int ret __asm__("r0");
+        __asm__ __volatile__("swi #0"
+            : "=r"(ret) : "r"(r0),"r"(r1),"r"(r2),"r"(r3),"r"(r7) : "memory");
+        if (ret != -4) return ret == launcher && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+}
+
 /* Called only for a physical press and a trusted, explicitly enabled binding.
  * Reap the short-lived launcher; the command never holds up the input loop. */
 static void run_command(const char *command) {
@@ -229,18 +245,78 @@ static void run_command(const char *command) {
         raw_execve("/bin/sh", argv, envp);
         raw_exit(1);
     }
-    /* Raw wait uses no newer glibc entry point and retries interrupted waits. */
-    int status;
-    for (;;) {
-        register int r0 __asm__("r0") = launcher;
-        register int *r1 __asm__("r1") = &status;
-        register int r2 __asm__("r2") = 0;
-        register int r3 __asm__("r3") = 0;
-        register int r7 __asm__("r7") = __NR_wait4;
-        register int ret __asm__("r0");
-        __asm__ __volatile__("swi #0"
-            : "=r"(ret) : "r"(r0),"r"(r1),"r"(r2),"r"(r3),"r"(r7) : "memory");
-        if (ret != -4) break; /* -EINTR */
+    (void)reap_launcher(launcher);
+}
+/* At most one outstanding command gesture per (uinput device, key).
+ * A config reload and an input-service stop close the peer without firing. */
+#define MAX_COMMAND_GESTURES 8
+typedef struct { int used, input_fd, keycode, socket; } command_gesture_t;
+static command_gesture_t g_gestures[MAX_COMMAND_GESTURES];
+
+static void clear_command_gestures(void) {
+    for (int i = 0; i < MAX_COMMAND_GESTURES; ++i) {
+        if (g_gestures[i].used) close(g_gestures[i].socket);
+        g_gestures[i].used = 0;
+    }
+}
+
+static int start_command_gesture(const keybind_t *binding) {
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) < 0)
+        return -1;
+    int launcher = raw_fork();
+    if (launcher == 0) {
+        close(pair[0]);
+        /* Do not keep another gesture's writer alive after its parent cancels. */
+        clear_command_gestures();
+        int runner = raw_fork();
+        if (runner != 0) raw_exit(runner < 0 ? 1 : 0);
+        for (int i = 0; i < g_uinput_fd_count; ++i) {
+            if (g_uinput_fds[i] > 2 && g_uinput_fds[i] != pair[1])
+                close(g_uinput_fds[i]);
+        }
+        enum command_hold_choice choice = command_hold_wait(pair[1], COMMAND_HOLD_MS);
+        close(pair[1]);
+        if (choice == COMMAND_TAP) {
+            log_int("[hook] COMMAND TAP for key=", binding->keycode);
+            run_command(binding->command);
+        } else if (choice == COMMAND_HOLD) {
+            log_int("[hook] COMMAND HOLD for key=", binding->keycode);
+            run_command(binding->hold_command);
+        }
+        raw_exit(0);
+    }
+    close(pair[1]);
+    if (launcher < 0 || !reap_launcher(launcher)) {
+        close(pair[0]);
+        return -1;
+    }
+    return pair[0];
+}
+
+static void command_gesture_event(int fd, const keybind_t *binding, int value) {
+    if (value != 0 && value != 1) return; /* repeats never arm or complete actions */
+    command_gesture_t *empty = NULL;
+    for (int i = 0; i < MAX_COMMAND_GESTURES; ++i) {
+        command_gesture_t *gesture = &g_gestures[i];
+        if (!gesture->used) {
+            if (!empty) empty = gesture;
+            continue;
+        }
+        if (gesture->input_fd != fd || gesture->keycode != binding->keycode) continue;
+        if (value == 0) {
+            command_hold_release(gesture->socket);
+            close(gesture->socket);
+            gesture->used = 0;
+        }
+        return;
+    }
+    if (value == 1 && empty) {
+        int endpoint = start_command_gesture(binding);
+        if (endpoint >= 0)
+            *empty = (command_gesture_t){ 1, fd, binding->keycode, endpoint };
+        else
+            log_int("[hook] command gesture unavailable for key=", binding->keycode);
     }
 }
 
@@ -253,6 +329,7 @@ static int same_file(const struct statx *a, const struct statx *b) {
 }
 
 static void clear_config(void) {
+    clear_command_gestures();
     g_keybind_count = g_disable_pointer = g_disable_scroll = g_commands_enabled = 0;
 }
 
@@ -406,6 +483,10 @@ ssize_t write(int fd, const void *buf, size_t count) {
                 return (ssize_t)count; /* swallow original keypress */
             }
             if (kb->action == ACTION_EXEC) {
+                if (g_commands_enabled && kb->hold_command[0]) {
+                    command_gesture_event(fd, kb, ev->value);
+                    return (ssize_t)count;
+                }
                 int event = command_event(g_commands_enabled, ev->value);
                 if (event < 0) return raw_write(fd, buf, count);
                 if (event > 0) {

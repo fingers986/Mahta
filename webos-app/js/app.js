@@ -366,7 +366,10 @@ function describeBinding(b) {
     if (b.action === 'disable') return 'Disabled';
     if (b.action === 'replace') return 'Sends ' + keyLabel(b.keycode);
     if (b.action === 'launch') return 'Launches ' + (appTitle(b.id) || b.id);
-    if (b.action === 'exec') return commandsAllowed() ? 'Runs a command' : 'Command saved (paused)';
+    if (b.action === 'exec') {
+        if (!commandsAllowed()) return 'Command saved (paused)';
+        return b.hold_command ? 'Runs commands on press and hold' : 'Runs a command';
+    }
     return b.action;
 }
 
@@ -901,10 +904,10 @@ function openMappingEditor(code) {
                 else applyBinding(code, { action: 'launch', id: appId });
             });
         }),
-        optionRow('Run command', 'Run your own shell command on press', current && current.action === 'exec', function () {
+        optionRow('Run command', 'Set a press command and an optional hold command', current && current.action === 'exec', function () {
             closeModal(overlay);
-            openCommandEditor(name, current && current.action === 'exec' ? current.command : '', function (command) {
-                var apply = function () { applyBinding(code, { action: 'exec', command: command }); };
+            openCommandEditor(name, current && current.action === 'exec' ? current : null, function (binding) {
+                var apply = function () { applyBinding(code, binding); };
                 if (k && k.critical) confirmCritical(name, apply);
                 else apply();
             });
@@ -1028,29 +1031,43 @@ function commandError(command) {
 
 function openCommandEditor(forName, current, onSave) {
     var overlay;
-    var field = el('textarea', {
-        'class': 'command-editor focusable', 'data-command-editor': 'true', 'aria-label': 'Shell command',
-        rows: '4', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off'
-    });
-    field.value = typeof current === 'string' ? current : '';
+    function editor(label, value) {
+        var field = el('textarea', {
+            'class': 'command-editor focusable', 'data-command-editor': 'true', 'aria-label': label,
+            rows: '2', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off'
+        });
+        field.value = typeof value === 'string' ? value : '';
+        return field;
+    }
+    var field = editor('Press command', current && current.command);
+    var hold = editor('Hold command', current && current.hold_command);
     var error = el('p', { 'class': 'error-text', role: 'alert' });
     overlay = openModal('Run command from "' + forName + '"', [
-        el('p', { 'class': 'hint', text: 'Runs with root permissions once per press. Saving does not run it.' }),
-        field, error,
+        el('div', { 'class': 'settings-title', text: 'Press command' }),
+        field,
+        el('div', { 'class': 'settings-title', text: 'Hold command (optional)' }),
+        hold, error,
+        el('p', { 'class': 'hint', text: 'With a hold command, release early to run Press, or hold for 0.55 seconds to run Hold once. Leave Hold blank for an immediate press. Saving does not run either command.' }),
         el('p', { 'class': 'hint', text: commandsAllowed() ?
-            'Command shortcuts are enabled.' : 'Saved commands will stay paused until enabled in Remote → Command shortcuts.' }),
+            'Command shortcuts are enabled and run with root permissions.' : 'Saved commands stay paused until enabled in Remote → Command shortcuts.' }),
         el('div', { 'class': 'modal-actions' }, [
             btn('Cancel', function () { closeModal(overlay); }),
             btn('Save command', function () {
                 var message = commandError(field.value);
+                var invalid = field;
+                if (!message && hold.value.trim()) {
+                    message = commandError(hold.value);
+                    invalid = hold;
+                }
                 if (message) {
                     error.textContent = message;
-                    setFocus(field);
+                    setFocus(invalid);
                     return;
                 }
-                var command = field.value;
+                var binding = { action: 'exec', command: field.value };
+                if (hold.value.trim()) binding.hold_command = hold.value;
                 closeModal(overlay);
-                onSave(command);
+                onSave(binding);
             }, 'primary')
         ])
     ]);
