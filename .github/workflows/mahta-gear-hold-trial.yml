@@ -1,0 +1,35 @@
+name: Mahta gear hold hook trial
+on:
+  push:
+    branches: ["test/gear-hold-g3"]
+permissions:
+  contents: read
+jobs:
+  hook:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check existing bindings and gear timer
+        run: |
+          gcc -std=c11 -O2 -Wall -Wextra -Werror tests/bindings-test.c -o /tmp/mahta-binding-test
+          /tmp/mahta-binding-test
+          gcc -std=c11 -O2 -Wall -Wextra -Werror tests/gear-hold-trial-test.c -o /tmp/mahta-gear-hold-test
+          /tmp/mahta-gear-hold-test
+      - name: Build the hook only
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -q gcc-arm-linux-gnueabi libc6-dev-armel-cross
+          cd lginput-native-hook
+          bash build.sh
+          mkdir -p ../hook-only
+          cp lginput-hook.so ../hook-only/
+          cd ../hook-only
+          arm-linux-gnueabi-readelf -h lginput-hook.so | grep -E 'Machine: +ARM$'
+          ! arm-linux-gnueabi-readelf --version-info lginput-hook.so | grep -o 'GLIBC_[0-9.]*' | sort -u | grep -vx GLIBC_2.4
+          strings lginput-hook.so | grep -F '[mahta-gear-trial] timer active for trusted Settings binding'
+          sha256sum lginput-hook.so > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mahta-gear-hold-g3-hook
+          path: hook-only/
+          if-no-files-found: error

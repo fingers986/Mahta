@@ -29,6 +29,7 @@
 #include <sys/wait.h>
 #include <linux/stat.h>
 #include "bindings.h"
+#include "gear-hold-trial.h"
 
 /* ------------------------------------------------------------------ */
 /* Raw ARM syscalls — zero glibc version dependencies                   */
@@ -208,6 +209,21 @@ static void launch_app(const char *app_id) {
     /* parent returns immediately — child runs in background */
 }
 
+static int reap_launcher(int launcher) {
+    int status;
+    for (;;) {
+        register int r0 __asm__("r0") = launcher;
+        register int *r1 __asm__("r1") = &status;
+        register int r2 __asm__("r2") = 0;
+        register int r3 __asm__("r3") = 0;
+        register int r7 __asm__("r7") = __NR_wait4;
+        register int ret __asm__("r0");
+        __asm__ __volatile__("swi #0"
+            : "=r"(ret) : "r"(r0),"r"(r1),"r"(r2),"r"(r3),"r"(r7) : "memory");
+        if (ret != -4) return ret == launcher && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+}
+
 /* Called only for a physical press and a trusted, explicitly enabled binding.
  * Reap the short-lived launcher; the command never holds up the input loop. */
 static void run_command(const char *command) {
@@ -229,20 +245,67 @@ static void run_command(const char *command) {
         raw_execve("/bin/sh", argv, envp);
         raw_exit(1);
     }
-    /* Raw wait uses no newer glibc entry point and retries interrupted waits. */
-    int status;
-    for (;;) {
-        register int r0 __asm__("r0") = launcher;
-        register int *r1 __asm__("r1") = &status;
-        register int r2 __asm__("r2") = 0;
-        register int r3 __asm__("r3") = 0;
-        register int r7 __asm__("r7") = __NR_wait4;
-        register int ret __asm__("r0");
-        __asm__ __volatile__("swi #0"
-            : "=r"(ret) : "r"(r0),"r"(r1),"r"(r2),"r"(r3),"r"(r7) : "memory");
-        if (ret != -4) break; /* -EINTR */
+    (void)reap_launcher(launcher);
+}
+/* G3 trial. Existing trusted configuration still owns the Settings shortcut.
+ * No extra config format, global long-press change, or install-time changes. */
+static int gear_trial_fd = -1;
+
+static void cancel_gear_trial(void) {
+    if (gear_trial_fd >= 0) {
+        close(gear_trial_fd);
+        gear_trial_fd = -1;
     }
 }
+
+static int start_gear_trial(void) {
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) < 0)
+        return 0;
+    int launcher = raw_fork();
+    if (launcher == 0) {
+        close(pair[0]);
+        int runner = raw_fork();
+        if (runner != 0) raw_exit(runner < 0 ? 1 : 0);
+        for (int i = 0; i < g_uinput_fd_count; ++i) {
+            if (g_uinput_fds[i] > 2 && g_uinput_fds[i] != pair[1])
+                close(g_uinput_fds[i]);
+        }
+        enum gear_hold_choice choice = gear_hold_wait(pair[1], GEAR_HOLD_MS);
+        close(pair[1]);
+        if (choice == GEAR_TAP) {
+            hook_log("[mahta-gear-trial] tap: Lumen Quick Settings");
+            run_command(GEAR_TRIAL_SHORT);
+        } else if (choice == GEAR_HOLD) {
+            hook_log("[mahta-gear-trial] hold: LG All Settings");
+            run_command("/usr/bin/luna-send -n 1 luna://com.webos.applicationManager/launch "
+                        "'{\"id\":\"com.palm.app.settings\"}'");
+        }
+        raw_exit(0);
+    }
+    close(pair[1]);
+    if (launcher < 0 || !reap_launcher(launcher)) {
+        close(pair[0]);
+        return 0;
+    }
+    gear_trial_fd = pair[0];
+    return 1;
+}
+
+static void gear_trial_event(int value) {
+    if (value == 0) {
+        if (gear_trial_fd >= 0) {
+            gear_hold_release(gear_trial_fd);
+            cancel_gear_trial();
+        }
+        return;
+    }
+    /* Repeats and duplicate downs do not arm a second gesture. */
+    if (value == 1 && gear_trial_fd < 0 && !start_gear_trial())
+        run_command(GEAR_TRIAL_SHORT);
+}
+
+
 
 static int same_file(const struct statx *a, const struct statx *b) {
     return a->stx_ino == b->stx_ino && a->stx_dev_major == b->stx_dev_major &&
@@ -253,6 +316,7 @@ static int same_file(const struct statx *a, const struct statx *b) {
 }
 
 static void clear_config(void) {
+    cancel_gear_trial();
     g_keybind_count = g_disable_pointer = g_disable_scroll = g_commands_enabled = 0;
 }
 
@@ -406,6 +470,11 @@ ssize_t write(int fd, const void *buf, size_t count) {
                 return (ssize_t)count; /* swallow original keypress */
             }
             if (kb->action == ACTION_EXEC) {
+                if (g_commands_enabled && ev->code == GEAR_KEY_CODE &&
+                    strcmp(kb->command, GEAR_TRIAL_SHORT) == 0) {
+                    gear_trial_event(ev->value);
+                    return (ssize_t)count;
+                }
                 int event = command_event(g_commands_enabled, ev->value);
                 if (event < 0) return raw_write(fd, buf, count);
                 if (event > 0) {
@@ -430,6 +499,7 @@ __attribute__((constructor))
 static void hook_init(void) {
     g_log_fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
     hook_log("[hook] lginput-hook loaded");
+    hook_log("[mahta-gear-trial] timer active for trusted Settings binding");
     hook_log("[hook] pointer/scroll suppression is config-driven (default off)");
     reload_config();
 }
