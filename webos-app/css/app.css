@@ -339,7 +339,7 @@ h3 { font-size: 26px; margin: 24px 0 12px; color: #c8ccd2; }
 
 .binding-tabs > .binding-tab { flex: 1; margin-right: 12px; }
 .binding-tabs > .binding-tab:last-child { margin-right: 0; }
-.binding-tab { background: #1b1f26; color: #c8ccd2; }
+.binding-tab { background: transparent; color: #c8ccd2; }
 
 .option-list { margin-top: 20px; }
 
