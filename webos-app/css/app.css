@@ -393,3 +393,20 @@ h3 { font-size: 26px; margin: 24px 0 12px; color: #c8ccd2; }
 
 /* scrollbars off-screen feel */
 ::-webkit-scrollbar { width: 0; height: 0; }
+
+/* Command actions share the existing remap styles, with their own indicator. */
+.map-dot.map-exec { fill: #bc9dff; }
+.dot.map-exec { background: #bc9dff; }
+.binding-desc.map-exec, .cell.mapping.map-exec { color: #bc9dff; }
+.command-editor {
+    box-sizing: border-box;
+    width: 100%;
+    border: 2px solid #424957;
+    border-radius: 8px;
+    background: #14171c;
+    color: #fff;
+    font: inherit;
+    font-family: monospace;
+    padding: 14px;
+}
+.command-editor:focus { border-color: #d4145a; outline: none; }

@@ -2,6 +2,8 @@
 
 /* ================= paths ================= */
 
+var COMMAND_MAX_BYTES = 1023; // native hook includes a byte for the terminator
+var CONFIG_MAX_BYTES = 256 * 1024;
 var CONFIG_PATH = '/home/root/.config/lginputhook/keybinds.json';
 var LOG_PATH = '/tmp/lginput-hook-native.log';
 var HOOK_SO = '/home/root/lginput-hook.so';
@@ -187,6 +189,10 @@ function scrollFocused(dir) {
 
 document.addEventListener('keydown', function (e) {
     var k = e.keyCode;
+    // Let the TV keyboard and a USB keyboard edit the command as text.
+    var editor = document.activeElement;
+    if (editor && editor.getAttribute('data-command-editor') === 'true' &&
+        (e.isComposing || k === 13 || k === 37 || k === 39)) return;
     if (k === 37) { moveFocus('left'); e.preventDefault(); }
     else if (k === 38) { if (!scrollFocused(-1)) moveFocus('up'); e.preventDefault(); }
     else if (k === 39) { moveFocus('right'); e.preventDefault(); }
@@ -270,13 +276,42 @@ function closeModal(overlay) {
 
 /* ================= config load/save ================= */
 
+function outsideStrings(text, onChar) {
+    var out = '', quoted = false, escaping = false;
+    for (var i = 0; i < text.length; i++) {
+        var c = text.charAt(i);
+        if (quoted) {
+            out += c;
+            if (escaping) escaping = false;
+            else if (c === '\\') escaping = true;
+            else if (c === '"') quoted = false;
+        } else if (c === '"') {
+            quoted = true;
+            out += c;
+        } else {
+            var result = onChar(c, i);
+            out += result.text;
+            if (result.last !== undefined) i = result.last;
+        }
+    }
+    return out;
+}
+
 function parseConfigText(text) {
-    // The hook's parser tolerates '#' comments; strip them so JSON.parse can cope.
-    var clean = text.split('\n').map(function (line) {
-        return line.replace(/#.*$/, '');
-    }).join('\n').replace(/,\s*([}\]])/g, '$1').trim();
+    // Strip legacy # comments and trailing commas only outside strings.
+    var clean = outsideStrings(text, function (c, i) {
+        if (c !== '#') return { text: c };
+        var eol = text.indexOf('\n', i);
+        return { text: '\n', last: eol === -1 ? text.length : eol };
+    });
+    clean = outsideStrings(clean, function (c, i) {
+        if (c === ',' && /^\s*[}\]]/.test(clean.slice(i + 1))) return { text: '' };
+        return { text: c };
+    }).trim();
     if (!clean) return { reload: '1' };
-    return JSON.parse(clean);
+    var parsed = JSON.parse(clean);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Expected an object.');
+    return parsed;
 }
 
 function loadConfig() {
@@ -302,16 +337,21 @@ function saveConfig() {
     // Preserve top-level runtime flags (pointer/scroll suppression).
     if (state.config.disable_pointer) out.disable_pointer = true;
     if (state.config.disable_scroll) out.disable_scroll = true;
-    // A changed reload value changes the file size, which triggers the hook's auto-reload.
+    if (state.config.enable_commands === true || state.config.enable_commands === 1) out.enable_commands = true;
+    // Retain the legacy reload counter for older Mahta and LG Input Hook builds.
     var n = parseInt(state.config.reload, 10);
     out.reload = String(isNaN(n) ? 1 : n + 1);
-    state.config = out;
     var text = JSON.stringify(out, null, 4) + '\n';
+    if (utf8Length(text) > CONFIG_MAX_BYTES) {
+        toast('Save failed: keybind file is too large.', true);
+        return Promise.resolve(false);
+    }
     return Luna.writeFile(CONFIG_PATH, text).then(function (r) {
         if (!r.ok) {
             toast('Save failed: ' + r.stderr, true);
             return false;
         }
+        state.config = out;
         toast('Saved — change is live.');
         return true;
     });
@@ -326,6 +366,7 @@ function describeBinding(b) {
     if (b.action === 'disable') return 'Disabled';
     if (b.action === 'replace') return 'Sends ' + keyLabel(b.keycode);
     if (b.action === 'launch') return 'Launches ' + (appTitle(b.id) || b.id);
+    if (b.action === 'exec') return commandsAllowed() ? 'Runs a command' : 'Command saved (paused)';
     return b.action;
 }
 
@@ -334,6 +375,7 @@ function bindingClass(b) {
     if (b.action === 'disable') return 'map-disable';
     if (b.action === 'replace') return 'map-replace';
     if (b.action === 'launch') return 'map-launch';
+    if (b.action === 'exec') return 'map-exec';
     return '';
 }
 
@@ -592,6 +634,7 @@ function renderRemoteView(c) {
         el('div', { 'class': 'legend-item', html: '<span class="dot map-disable"></span> Disabled' }),
         el('div', { 'class': 'legend-item', html: '<span class="dot map-replace"></span> Remapped to a key' }),
         el('div', { 'class': 'legend-item', html: '<span class="dot map-launch"></span> Launches an app' }),
+        el('div', { 'class': 'legend-item', html: '<span class="dot map-exec"></span> Runs a command' }),
         el('p', { 'class': 'hint', text: 'Select a button to change what it does. Use the Cursor & scroll wheel options to disable the pointer or wheel.' })
     ]);
 
@@ -652,7 +695,11 @@ function renderRemoteView(c) {
     ]);
 
     var detail = el('div', { 'class': 'remote-detail', id: 'remote-detail' });
-    var side = el('div', { 'class': 'remote-side' }, [toggle, pointerCard, legend, detail]);
+    var commandsCard = el('div', { 'class': 'settings-card' }, [
+        el('div', { 'class': 'settings-title', text: 'Command shortcuts' }),
+        toggleControl('Enable Run command shortcuts', commandsAllowed(), toggleCommands, 'enable_commands')
+    ]);
+    var side = el('div', { 'class': 'remote-side' }, [toggle, pointerCard, commandsCard, legend, detail]);
 
     wrap.appendChild(svg);
     wrap.appendChild(side);
@@ -853,6 +900,14 @@ function openMappingEditor(code) {
                 if (k && k.critical) confirmCritical(name, function () { applyBinding(code, { action: 'launch', id: appId }); });
                 else applyBinding(code, { action: 'launch', id: appId });
             });
+        }),
+        optionRow('Run command', 'Run your own shell command on press', current && current.action === 'exec', function () {
+            closeModal(overlay);
+            openCommandEditor(name, current && current.action === 'exec' ? current.command : '', function (command) {
+                var apply = function () { applyBinding(code, { action: 'exec', command: command }); };
+                if (k && k.critical) confirmCritical(name, apply);
+                else apply();
+            });
         })
     ]);
     rows.push(options);
@@ -927,10 +982,92 @@ function openAppPicker(forName, onPick) {
     });
 }
 
+function commandsAllowed() {
+    return state.config.enable_commands === true || state.config.enable_commands === 1;
+}
+
+function toggleCommands() {
+    function save(value) {
+        var old = state.config.enable_commands;
+        if (value) state.config.enable_commands = true;
+        else delete state.config.enable_commands;
+        saveConfig().then(function (ok) {
+            if (!ok) {
+                if (old === undefined) delete state.config.enable_commands;
+                else state.config.enable_commands = old;
+            }
+            renderView();
+            setFocus($('[data-toggle="enable_commands"]'));
+        });
+    }
+    if (commandsAllowed()) { save(false); return; }
+    var overlay;
+    var cancel = btn('Cancel', function () { closeModal(overlay); });
+    overlay = openModal('Enable command shortcuts?', [
+        el('p', { text: 'This activates all saved Run command shortcuts, including mappings carried over from LG Input Hook. Commands run with root permissions on this TV. Review any existing commands before enabling.' }),
+        el('div', { 'class': 'modal-actions' }, [
+            cancel, btn('Enable commands', function () { closeModal(overlay); save(true); }, 'danger')
+        ])
+    ]);
+    setFocus(cancel);
+}
+
+function utf8Length(text) {
+    return encodeURIComponent(text).replace(/%[0-9A-F]{2}/g, 'x').length;
+}
+
+function commandError(command) {
+    if (!command.trim()) return 'Enter a command first.';
+    if (command.indexOf('\0') !== -1) return 'A command cannot contain a NUL character.';
+    try {
+        var bytes = utf8Length(command);
+        if (bytes > COMMAND_MAX_BYTES) return 'Command is longer than ' + COMMAND_MAX_BYTES + ' bytes.';
+    } catch (e) { return 'The command contains invalid text.'; }
+    return '';
+}
+
+function openCommandEditor(forName, current, onSave) {
+    var overlay;
+    var field = el('textarea', {
+        'class': 'command-editor focusable', 'data-command-editor': 'true', 'aria-label': 'Shell command',
+        rows: '4', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off'
+    });
+    field.value = typeof current === 'string' ? current : '';
+    var error = el('p', { 'class': 'error-text', role: 'alert' });
+    overlay = openModal('Run command from "' + forName + '"', [
+        el('p', { 'class': 'hint', text: 'Runs with root permissions once per press. Saving does not run it.' }),
+        field, error,
+        el('p', { 'class': 'hint', text: commandsAllowed() ?
+            'Command shortcuts are enabled.' : 'Saved commands will stay paused until enabled in Remote → Command shortcuts.' }),
+        el('div', { 'class': 'modal-actions' }, [
+            btn('Cancel', function () { closeModal(overlay); }),
+            btn('Save command', function () {
+                var message = commandError(field.value);
+                if (message) {
+                    error.textContent = message;
+                    setFocus(field);
+                    return;
+                }
+                var command = field.value;
+                closeModal(overlay);
+                onSave(command);
+            }, 'primary')
+        ])
+    ]);
+}
+
 function applyBinding(code, binding) {
-    if (binding === null) delete state.config[String(code)];
-    else state.config[String(code)] = binding;
-    saveConfig().then(function () { renderView(); });
+    var k = String(code);
+    var old = state.config[k];
+    if (binding === null) delete state.config[k];
+    else state.config[k] = binding;
+    saveConfig().then(function (ok) {
+        if (!ok) {
+            if (old === undefined) delete state.config[k];
+            else state.config[k] = old;
+        }
+        renderView();
+    });
 }
 
 /* ================= boot ================= */

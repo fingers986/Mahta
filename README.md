@@ -104,3 +104,29 @@ The app then appears in the TV's launcher bar as **Mahta**.
   "Show navigation and power buttons" checkbox. A warning will appear when attempting to remap
   any of these buttons. If you do lock yourself out, i.e remap the OK/Select button, SSH in and
   edit/delete the keybinds file (/home/root/.config/lginputhook/keybinds.json).
+
+## Command shortcuts (fork test build)
+
+From **Remote** or **Button List**, pick a button, choose **Run command**, enter a
+shell command and save. This uses the LG Input Hook mapping format
+`{"action":"exec","command":"..."}`, so an existing command can be reviewed in
+the same editor. In **Remote → Command shortcuts**, explicitly enable command
+shortcuts once you have reviewed any existing bindings. They are off by
+default. Turning this setting off leaves the saved mappings in place and passes
+those buttons through to the TV.
+
+- Example for a spare button: `printf 'Mahta OK\n' > /tmp/mahta-command-check`.
+- The command runs once on key press, not on repeats, release, save, app
+  startup, or a config reload. It runs in its own shell, with root permissions.
+  Only add commands you intend to run on the TV. There is no network endpoint
+  or automatic import. The command text is not written to the hook log.
+- Up to 1,023 bytes per command. Quoted strings, JSON escaping, shell
+  pipelines, and multiline commands are supported.
+- A root-owned regular keybind file not writable by other users is required.
+  The UI writes it atomically. Systems that cannot verify file ownership do
+  not enable root shortcuts; existing app, remap, and disable actions still work.
+- Updating the Mahta app does not itself replace the running hook. The
+  **Status & Install** screen has the hook update action. It restarts the input
+  daemon, not the TV. Keep the old Mahta IPK available for rollback and leave
+  command shortcuts off until after the hook update, then test a spare button
+  before remapping Home, Settings, or navigation keys.

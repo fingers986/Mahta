@@ -1,0 +1,60 @@
+name: Mahta test IPK
+on:
+  push:
+    branches: ['feature/run-command']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test local shortcut configuration and UI
+        run: |
+          set -euo pipefail
+          gcc -std=c11 -O2 -Wall -Wextra -Werror tests/bindings-test.c -o "$RUNNER_TEMP/bindings-test"
+          "$RUNNER_TEMP/bindings-test"
+          node tests/ui-command-test.cjs
+          node --check webos-app/js/luna.js
+      - name: Install the ARM compiler and webOS packager
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc-arm-linux-gnueabi
+          npm install --prefix "$RUNNER_TEMP/webos-cli" --no-audit --no-fund @webos-tools/cli@3.2.6
+      - name: Build the native hook and embed it in the app installer
+        run: |
+          set -euo pipefail
+          (cd lginput-native-hook && bash build.sh)
+          cp lginput-native-hook/{install,uninstall}.sh webos-app/assets/
+          mkdir -p test-ipk
+          "$RUNNER_TEMP/webos-cli/node_modules/.bin/ares-package" webos-app --no-minify -o test-ipk
+      - name: Check the package manifest and embedded ARM payload
+        run: |
+          set -euo pipefail
+          cd test-ipk
+          ipk=org.kevinlworthington.lginputhook_1.0.1_all.ipk
+          extract=$(mktemp -d)
+          ar p "$ipk" data.tar.gz | tar -xz -C "$extract"
+          app="$extract/usr/palm/applications/org.kevinlworthington.lginputhook"
+          node -e 'const a=require(process.argv[1]); if(a.id!=="org.kevinlworthington.lginputhook"||a.version!=="1.0.1") process.exit(1)' "$app/appinfo.json"
+          sed '1,/^PAYLOAD_START$/d' "$app/assets/install.sh" | base64 -d > "$extract/lginput-hook.so"
+          cmp "$extract/lginput-hook.so" ../lginput-native-hook/lginput-hook.so
+          readelf -h "$extract/lginput-hook.so" | grep -E 'Machine: +ARM$'
+          strings "$extract/lginput-hook.so" | grep -Fx 'enable_commands' > /dev/null
+          grep -F "optionRow('Run command'" "$app/js/app.js" > /dev/null
+          sha256sum "$ipk" > SHA256SUMS.txt
+          git rev-parse HEAD > SOURCE_COMMIT.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mahta-1.0.1-run-command-test
+          path: test-ipk/
+          if-no-files-found: error
+          retention-days: 14
