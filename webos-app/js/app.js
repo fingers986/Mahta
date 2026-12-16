@@ -939,7 +939,7 @@ function openMappingEditor(code) {
             }),
             optionRow('Run command', 'Set the ' + phase + ' command', current && current.action === 'exec', function () {
                 closeModal(overlay);
-                openCommandEditor(name, phase, current && current.action === 'exec' ? current : null, choose);
+                openCommandEditor(name, phase, current && current.action === 'exec' ? current : commandDraft(code, phase), choose);
             })
         ]));
         if (held) panel.appendChild(el('p', { 'class': 'hint', text: 'Leave unassigned to keep Press immediate. When assigned, Hold runs once after 0.55 seconds.' }));
@@ -1090,10 +1090,32 @@ function openCommandEditor(forName, phase, current, onSave) {
     ]);
 }
 
+// Drafts belong only to the editor. They never enter the hook's executable bindings.
+function commandDraftKey(code, phase) {
+    return 'mahta.command-draft.' + (phase === 'hold' ? 'hold' : 'press') + '.' + String(code);
+}
+
+function commandDraft(code, phase) {
+    try {
+        var value = localStorage.getItem(commandDraftKey(code, phase));
+        if (typeof value === 'string' && !commandError(value)) return { action: 'exec', command: value };
+    } catch (e) { /* Storage can be unavailable; the active binding still works. */ }
+    return null;
+}
+
+function rememberCommandDraft(code, phase, binding) {
+    if (!binding || binding.action !== 'exec' || typeof binding.command !== 'string' || commandError(binding.command)) return;
+    try {
+        localStorage.setItem(commandDraftKey(code, phase), binding.command);
+    } catch (e) { toast('Mapping saved, but Mahta could not remember the command for later.', true); }
+}
+
 function applyBinding(code, binding, phase) {
     var k = String(code);
     var old = state.config[k];
     var oldHolds = state.config.hold_bindings;
+    var previous = phase === 'hold' ? holdBindingFor(code) : bindingFor(code);
+    var draft = binding && binding.action === 'exec' ? binding : previous;
     var press = phase === 'hold' ? bindingFor(code) : binding;
     var hold = phase === 'hold' ? binding : holdBindingFor(code);
     var holds = Object.assign({}, holdBindings());
@@ -1117,7 +1139,7 @@ function applyBinding(code, binding, phase) {
             else state.config[k] = old;
             if (oldHolds === undefined) delete state.config.hold_bindings;
             else state.config.hold_bindings = oldHolds;
-        }
+        } else rememberCommandDraft(code, phase, draft);
         renderView();
     });
 }
