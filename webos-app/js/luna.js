@@ -65,7 +65,10 @@ var Luna = (function () {
     function writeFile(path, text) {
         var b64 = btoa(unescape(encodeURIComponent(text)));
         var dir = path.replace(/\/[^\/]*$/, '');
-        return exec("mkdir -p '" + dir + "' && echo '" + b64 + "' | base64 -d > '" + path + "'");
+        return exec("umask 077; mkdir -p '" + dir + "' && " +
+            'tmp=$(mktemp ' + "'" + dir + "/.mahta-config.XXXXXX'" + ') && ' +
+            "{ if printf '%s' '" + b64 + "' | base64 -d > \"$tmp\" && " +
+            "mv -f \"$tmp\" '" + path + "'; then :; else rm -f \"$tmp\"; exit 1; fi; }");
     }
 
     return { call: call, exec: exec, writeFile: writeFile };

@@ -104,3 +104,33 @@ The app then appears in the TV's launcher bar as **Mahta**.
   "Show navigation and power buttons" checkbox. A warning will appear when attempting to remap
   any of these buttons. If you do lock yourself out, i.e remap the OK/Select button, SSH in and
   edit/delete the keybinds file (/home/root/.config/lginputhook/keybinds.json).
+
+## Press and Hold
+Pick a button from **Remote** or **Buttons & Codes**, then use its **Press**
+or **Hold** tab. Both tabs can launch an app, send a different key, disable the
+gesture, or run a command. **Hold → Not assigned** leaves the normal press
+immediate. Otherwise release early for Press, or hold for 550 ms to run Hold
+once; the release never runs Press afterward. A deferred stock or replacement
+key is sent as one tap, not a held or repeating key. Mappings saved previously as
+**Hold command** appear under **Hold → Run command**, with no re-entry needed.
+Hold mappings are stored independently of Press so Lumen can refresh gear and
+Home presses without removing the matching Holds.
+
+## Command shortcuts (fork test build)
+
+Choose **Run command** in the tab for that gesture to edit its one command.
+Mahta reads the LG Input Hook mapping format `{"action":"exec","command":"..."}`.
+Under **Remote → Command shortcuts**, explicitly enable command shortcuts once
+you have reviewed the saved commands. They are off by default. Pausing commands
+keeps their saved text and does not disable non-command mappings.
+
+- Up to 1,023 bytes per command. Quoted strings, JSON escaping, shell
+  pipelines, and multiline commands are supported.
+- A root-owned regular keybind file not writable by other users is required.
+  The UI writes it atomically. Systems that cannot verify file ownership do
+  not enable root shortcuts; existing app, remap, and disable actions still work.
+- Updating the Mahta app does not itself replace the running hook. The
+  **Status & Install** screen has the hook update action. It restarts the input
+  daemon, not the TV. Keep the old Mahta IPK available for rollback and leave
+  command shortcuts off until after the hook update, then test a spare button
+  before remapping Home, Settings, or navigation keys.
